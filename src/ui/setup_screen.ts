@@ -9,7 +9,7 @@ import {
 import { popScreen, setCleanup } from "./navigator"
 import { loadConfig, resolvePath, saveConfig } from "../lib/config"
 import { runProcess } from "../lib/process_runner"
-import { findAssetForBackend, type GitHubRelease } from "../lib/setup_release"
+import { findAssetForBackend, selectLatestPrerelease, type GitHubRelease } from "../lib/setup_release"
 import { installProjectHfCli } from "../lib/hf_cli"
 import { installConvertDependencies } from "../lib/convert_tool"
 import { createProcessPanel } from "./components/process_panel"
@@ -165,14 +165,14 @@ async function extractArchive(archivePath: string, destination: string, onOutput
   }
 }
 
-async function getLatestRelease(signal?: AbortSignal): Promise<GitHubRelease | null> {
+async function getLatestPrerelease(signal?: AbortSignal): Promise<GitHubRelease | null> {
   try {
-    const resp = await fetch("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", {
+    const resp = await fetch("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10", {
       headers: { "User-Agent": "quant-em" },
       signal,
     })
     if (!resp.ok) return null
-    return (await resp.json()) as GitHubRelease
+    return selectLatestPrerelease((await resp.json()) as GitHubRelease[])
   } catch {
     return null
   }
@@ -333,14 +333,14 @@ export function createSetupScreen(renderer: CliRenderer): BoxRenderable {
     abortController = new AbortController()
     const signal = abortController.signal
     panel.clear()
-    panel.setStatus("Fetching latest release...")
-    panel.addLine("Fetching latest llama.cpp release info...", "cyan")
+    panel.setStatus("Fetching latest pre-release...")
+    panel.addLine("Fetching latest llama.cpp pre-release info...", "cyan")
 
-    const release = await getLatestRelease(signal)
+    const release = await getLatestPrerelease(signal)
     if (!release) {
       if (!signal.aborted) {
         panel.setStatus("Failed")
-        panel.addLine("Error: Could not fetch release info from GitHub", "red")
+        panel.addLine("Error: Could not fetch pre-release info from GitHub", "red")
         panel.addLine("Check your internet connection", "yellow")
       }
       installing = false
@@ -348,7 +348,7 @@ export function createSetupScreen(renderer: CliRenderer): BoxRenderable {
       return
     }
 
-    panel.addLine(`Latest release: ${release.tag_name}`, "green")
+    panel.addLine(`Latest pre-release: ${release.tag_name}`, "green")
 
     const asset = findAssetForBackend(release, backend)
     if (!asset) {
