@@ -514,8 +514,14 @@ renderDescribe("quantize screen render", () => {
       rules: [],
     }))
 
-    const { renderer, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 36 })
+    const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 36 })
     renderer.root.add(createQuantizeScreen(renderer))
+    await renderOnce()
+
+    // The profile section is inside the scrollable form area, so focus it first —
+    // focusing scrolls the section into view.
+    for (let i = 0; i < 4; i++) mockInput.pressTab()
+    await new Promise((resolve) => setTimeout(resolve, 20))
     await renderOnce()
 
     const frame = captureCharFrame()

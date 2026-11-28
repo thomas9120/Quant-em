@@ -5,6 +5,7 @@ import {
   SelectRenderable,
   SelectRenderableEvents,
   InputRenderable,
+  ScrollBoxRenderable,
   type SelectOption,
   type KeyEvent,
 } from "@opentui/core"
@@ -112,7 +113,7 @@ export function getFailureHints(result: { exitCode: number | null; stderr: strin
 export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
   const ctx = renderer
   const config = loadConfig()
-  const compactLayout = renderer.height < 32
+  const compactLayout = renderer.height < 48
   const fileListHeight = compactLayout ? 3 : 7
   const modeListHeight = compactLayout ? 3 : 4
   const quantListHeight = compactLayout ? 3 : 6
@@ -179,13 +180,57 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     return container
   }
 
+  const computePanelHeight = (height: number) =>
+    Math.max(5, Math.min(10, Math.round(height * 0.2)))
+
+  // The form lives inside a scrollable area so the page always shrinks to the
+  // window size: when the content is taller than the viewport the form scrolls
+  // (with a visible scrollbar) instead of the bottom sections being clipped.
+  const formScroll = new ScrollBoxRenderable(ctx, {
+    id: "quantize-form",
+    flexGrow: 1,
+    minHeight: 0,
+    scrollY: true,
+    scrollX: false,
+    viewportCulling: true,
+  })
+  container.add(formScroll)
+
+  // The "action" output/split sections are pinned below the scrollable
+  // area so the output field stays visible and reachable at any window height.
+  const bottomStack = new BoxRenderable(ctx, {
+    id: "quantize-bottom",
+    flexDirection: "column",
+    width: "100%",
+    flexShrink: 0,
+  })
+  container.add(bottomStack)
+
+  const addSectionTo = (
+    target: ScrollBoxRenderable | BoxRenderable,
+    id: string,
+    ...children: Array<TextRenderable | SelectRenderable | InputRenderable>
+  ) => {
+    const box = new BoxRenderable(ctx, {
+      id,
+      flexDirection: "column",
+      width: "100%",
+    })
+    for (const child of children) box.add(child)
+    target.add(box)
+    return box
+  }
+  const addSection = (id: string, ...children: Array<TextRenderable | SelectRenderable | InputRenderable>) =>
+    addSectionTo(formScroll, id, ...children)
+  const addBottomSection = (id: string, ...children: Array<TextRenderable | SelectRenderable | InputRenderable>) =>
+    addSectionTo(bottomStack, id, ...children)
+
   const fileLabel = new TextRenderable(ctx, {
     id: "file-label",
     content: "Select source GGUF file:",
     fg: "white",
     height: 1,
   })
-  container.add(fileLabel)
 
   const fileOptions: SelectOption[] = files.map((f) => ({
     name: f.name,
@@ -208,7 +253,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     selectedIndex: initialFileIndex,
     showDescription: !compactLayout,
   })
-  container.add(fileSelect)
+  addSection("section-file", fileLabel, fileSelect)
 
   const quantLabel = new TextRenderable(ctx, {
     id: "quant-label",
@@ -217,7 +262,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(quantLabel)
 
   const modeOptions: SelectOption[] = [
     { name: "Standard", description: "Use selected quant type and optional manual layer overrides", value: "standard" },
@@ -237,7 +281,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     selectedIndex: profiles.length > 0 && config.lastQuantProfile ? 1 : 0,
     showDescription: !compactLayout,
   })
-  container.add(modeSelect)
+  addSection("section-mode", quantLabel, modeSelect)
 
   const defaultQuantLabel = new TextRenderable(ctx, {
     id: "default-quant-label",
@@ -246,7 +290,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(defaultQuantLabel)
 
   const quantOptions: SelectOption[] = QUANT_TYPES.map((qt) => ({
     name: `${qt.name.padEnd(10)} ${formatTier(qt.tier)}`,
@@ -270,7 +313,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     selectedIndex: configuredQuantIndex >= 0 ? configuredQuantIndex : Math.max(0, defaultQuantIndex),
     showDescription: !compactLayout,
   })
-  container.add(quantSelect)
+  addSection("section-quant", defaultQuantLabel, quantSelect)
 
   const embeddingLabel = new TextRenderable(ctx, {
     id: "embedding-label",
@@ -279,7 +322,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(embeddingLabel)
 
   const embeddingOptions: SelectOption[] = [
     {
@@ -307,7 +349,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     selectedIndex: 0,
     showDescription: !compactLayout,
   })
-  container.add(embeddingSelect)
+  addSection("section-embedding", embeddingLabel, embeddingSelect)
 
   const profileOptions: SelectOption[] = [
     {
@@ -346,8 +388,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
       height: 1,
       marginTop: 1,
     })
-    container.add(profileLabel)
-    container.add(profileSelect)
+    addSection("section-profile", profileLabel, profileSelect)
   }
 
   const imatrixLabel = new TextRenderable(ctx, {
@@ -357,7 +398,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(imatrixLabel)
 
   const imatrixOptions: SelectOption[] = [
     {
@@ -388,7 +428,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     selectedIndex: configuredImatrixIndex,
     showDescription: !compactLayout,
   })
-  container.add(imatrixSelect)
+  addSection("section-imatrix", imatrixLabel, imatrixSelect)
 
   const rulesLabel = new TextRenderable(ctx, {
     id: "layer-quant-label",
@@ -397,7 +437,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(rulesLabel)
 
   const rulesInput = new InputRenderable(ctx, {
     id: "layer-quant-input",
@@ -406,7 +445,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     placeholder: "0-3=Q8_0; 4-20=Q5_K_M; 21-31=Q4_K_M",
     textColor: "white",
   })
-  container.add(rulesInput)
 
   const rulesError = new TextRenderable(ctx, {
     id: "layer-quant-error",
@@ -414,7 +452,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     fg: "gray",
     height: 1,
   })
-  container.add(rulesError)
+  addSection("section-rules", rulesLabel, rulesInput, rulesError)
 
   const outputLabel = new TextRenderable(ctx, {
     id: "output-label",
@@ -423,7 +461,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(outputLabel)
 
   const outputInput = new InputRenderable(ctx, {
     id: "output-input",
@@ -432,7 +469,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     placeholder: "model-Q4_K_M.gguf",
     textColor: "white",
   })
-  container.add(outputInput)
 
   const outputErrorText = new TextRenderable(ctx, {
     id: "output-error",
@@ -440,7 +476,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     fg: "red",
     height: 1,
   })
-  container.add(outputErrorText)
+  addBottomSection("section-output", outputLabel, outputInput, outputErrorText)
 
   const splitLabel = new TextRenderable(ctx, {
     id: "split-label",
@@ -449,7 +485,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(splitLabel)
 
   const splitOptions: SelectOption[] = [
     {
@@ -477,7 +512,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     selectedIndex: 0,
     showDescription: !compactLayout,
   })
-  container.add(splitSelect)
+  addBottomSection("section-split", splitLabel, splitSelect)
 
   const pruneLabel = new TextRenderable(ctx, {
     id: "prune-label",
@@ -486,7 +521,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     height: 1,
     marginTop: 1,
   })
-  container.add(pruneLabel)
 
   const pruneInput = new InputRenderable(ctx, {
     id: "prune-input",
@@ -495,7 +529,6 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     placeholder: "Comma-separated layers, e.g. 0,2,5",
     textColor: "white",
   })
-  container.add(pruneInput)
 
   const errorText = new TextRenderable(ctx, {
     id: "prune-error",
@@ -503,7 +536,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     fg: "gray",
     height: 1,
   })
-  container.add(errorText)
+  addSection("section-prune", pruneLabel, pruneInput, errorText)
 
   let cachedLayerCount: number | null = null
   let cachedLayerFile: string | null = null
@@ -511,7 +544,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
   let updatingOutputName = false
   let previewReady = false
 
-  const panel = createProcessPanel(ctx, "quantize-panel")
+  const panel = createProcessPanel(ctx, "quantize-panel", { height: computePanelHeight(renderer.height) })
   container.add(panel.container)
 
   const hintText = new TextRenderable(ctx, {
@@ -680,6 +713,23 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
       abortProcess = null
     }
   }
+
+  // Bring the focused field's section into view when the form is taller than the window.
+  const scrollFocusedFieldIntoView = () => {
+    if (focusedSelect === "profile" && !hasProfiles) return
+    // output/split are pinned at the bottom, never need scrolling
+    if (focusedSelect === "output" || focusedSelect === "split") return
+    formScroll.scrollChildIntoView(`section-${focusedSelect}`)
+  }
+
+  const updatePanelHeight = () => {
+    panel.container.height = computePanelHeight(renderer.height)
+  }
+  const onResize = () => {
+    updatePanelHeight()
+    scrollFocusedFieldIntoView()
+  }
+  renderer.on("resize", onResize)
   const tabOrder: FocusedField[] = [
     "file", "mode", "quant", "embedding",
     ...(hasProfiles ? (["profile"] as FocusedField[]) : []),
@@ -718,6 +768,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
     } else {
       pruneInput.focus()
     }
+    scrollFocusedFieldIntoView()
   }
 
   const showPreview = (): boolean => {
@@ -970,6 +1021,13 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
       return
     }
 
+    if ((key.name === "up" || key.name === "down") && (focusedSelect === "rules" || focusedSelect === "output" || focusedSelect === "prune")) {
+      // Scroll the form instead of moving the (single-line) cursor in the input.
+      key.stopPropagation()
+      formScroll.scrollBy(key.name === "down" ? 2 : -2)
+      return
+    }
+
     if ((key.name === "up" || key.name === "down") && (focusedSelect === "file" || focusedSelect === "mode" || focusedSelect === "quant" || focusedSelect === "embedding" || focusedSelect === "profile" || focusedSelect === "imatrix" || focusedSelect === "split")) {
       process.nextTick(() => updateDerivedFields())
     }
@@ -982,6 +1040,7 @@ export function createQuantizeScreen(renderer: CliRenderer): BoxRenderable {
   setCleanup(() => {
     abortRunningProcess()
     renderer.keyInput.off("keypress", onKey)
+    renderer.off("resize", onResize)
   })
 
   process.nextTick(() => {

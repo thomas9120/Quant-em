@@ -1,16 +1,17 @@
 import { BoxRenderable, TextRenderable, ScrollBoxRenderable, type RenderContext } from "@opentui/core"
 
-export function createProcessPanel(ctx: RenderContext, id: string): {
+export function createProcessPanel(ctx: RenderContext, id: string, options?: { height?: number }): {
   container: BoxRenderable
   scrollBox: ScrollBoxRenderable
   addLine: (text: string, color?: string) => void
   clear: () => void
   setStatus: (text: string) => void
 } {
+  const fixedHeight = options?.height
   const container = new BoxRenderable(ctx, {
     id,
     flexDirection: "column",
-    flexGrow: 1,
+    ...(fixedHeight !== undefined ? { height: fixedHeight } : { flexGrow: 1 }),
     padding: 0,
     border: true,
     borderColor: "gray",
