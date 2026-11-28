@@ -33,6 +33,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
     id: "convert-title",
     content: "=== Convert Safetensors to GGUF ===",
     fg: "cyan",
+    height: 1,
   })
   container.add(title)
 
@@ -51,6 +52,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
       id: "no-safetensors",
       content: "No safetensors directories found in source_models/",
       fg: "yellow",
+      height: 1,
     })
     container.add(noModels)
 
@@ -58,6 +60,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
       id: "convert-hint",
       content: "Esc: back",
       fg: "gray",
+      height: 1,
     })
     container.add(hintText)
 
@@ -68,6 +71,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
     id: "convert-label",
     content: "Select model directory:",
     fg: "white",
+    height: 1,
   })
   container.add(label)
 
@@ -98,6 +102,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
     content: "Output precision:",
     fg: "white",
     marginTop: 1,
+    height: 1,
   })
   container.add(precisionLabel)
 
@@ -110,7 +115,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
 
   const precisionSelect = new SelectRenderable(ctx, {
     id: "precision-select",
-    height: 6,
+    height: compactLayout ? 5 : 8,
     options: precisionOptions,
     backgroundColor: "black",
     textColor: "white",
@@ -131,6 +136,7 @@ export function createConvertScreen(renderer: CliRenderer): BoxRenderable {
     id: "convert-hint",
     content: "Enter: start conversion  |  Esc: back",
     fg: "gray",
+    height: 1,
   })
   container.add(hintText)
 
