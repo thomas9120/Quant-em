@@ -82,6 +82,118 @@ export interface CollectedGgufFile {
   size: number
 }
 
+export interface ParsedGgufShardName {
+  prefix: string
+  shardIndex: number
+  shardCount: number
+  padWidth: number
+  extension: string
+  baseFileName: string
+}
+
+export interface ResolvedGgufShards {
+  isSharded: boolean
+  baseFileName: string
+  expectedCount: number
+  shardPaths: string[]
+  missingShards: string[]
+}
+
+export interface CollectedGgufTarget {
+  displayName: string
+  labelPath: string
+  fullPath: string
+  shardPaths: string[]
+  shardCount: number
+  expectedShardCount: number
+  missingShards: string[]
+  totalSize: number
+  isSharded: boolean
+}
+
+const GGUF_SHARD_PATTERN = /^(.+)-(\d{4,})-of-(\d{4,})(\.gguf)$/i
+
+export function parseGgufShardFileName(filePath: string): ParsedGgufShardName | null {
+  const baseName = path.basename(filePath)
+  const match = baseName.match(GGUF_SHARD_PATTERN)
+  if (!match) return null
+
+  const prefix = match[1] || ""
+  const indexToken = match[2] || ""
+  const countToken = match[3] || ""
+  const extension = match[4] || ".gguf"
+
+  if (!prefix || indexToken.length !== countToken.length) return null
+
+  const shardIndex = Number(indexToken)
+  const shardCount = Number(countToken)
+  if (!Number.isInteger(shardIndex) || !Number.isInteger(shardCount)) return null
+  if (shardCount < 2 || shardIndex < 1 || shardIndex > shardCount) return null
+
+  return {
+    prefix,
+    shardIndex,
+    shardCount,
+    padWidth: countToken.length,
+    extension,
+    baseFileName: `${prefix}${extension}`,
+  }
+}
+
+export function formatGgufShardFileName(
+  prefix: string,
+  shardIndex: number,
+  shardCount: number,
+  padWidth = 5,
+  extension = ".gguf",
+): string {
+  const indexStr = String(shardIndex).padStart(padWidth, "0")
+  const countStr = String(shardCount).padStart(padWidth, "0")
+  return `${prefix}-${indexStr}-of-${countStr}${extension}`
+}
+
+export function resolveGgufShardPaths(filePath: string): ResolvedGgufShards {
+  const fullPath = resolvePath(filePath)
+  const parsed = parseGgufShardFileName(fullPath)
+  if (!parsed) {
+    return {
+      isSharded: false,
+      baseFileName: path.basename(fullPath),
+      expectedCount: 1,
+      shardPaths: [fullPath],
+      missingShards: [],
+    }
+  }
+
+  const dir = path.dirname(fullPath)
+  const shardPaths: string[] = []
+  const missingShards: string[] = []
+
+  for (let i = 1; i <= parsed.shardCount; i++) {
+    const expectedName = formatGgufShardFileName(
+      parsed.prefix,
+      i,
+      parsed.shardCount,
+      parsed.padWidth,
+      parsed.extension,
+    )
+    const candidate = path.join(dir, expectedName)
+    if (fs.existsSync(candidate)) {
+      shardPaths.push(candidate)
+    } else {
+      missingShards.push(expectedName)
+    }
+  }
+
+  return {
+    isSharded: true,
+    baseFileName: parsed.baseFileName,
+    expectedCount: parsed.shardCount,
+    shardPaths,
+    missingShards,
+  }
+}
+
 const IMATRIX_EXTENSIONS = [".gguf", ".imatrix", ".dat"]
 
 function collectFilesFromDirs(
@@ -107,6 +219,110 @@ function collectFilesFromDirs(
 
 export function collectGgufFiles(sourceModelsDir: string, outputModelsDir: string): CollectedGgufFile[] {
   return collectFilesFromDirs(sourceModelsDir, outputModelsDir, scanForGgufFiles)
+}
+
+export function groupCollectedGgufFiles(files: CollectedGgufFile[]): CollectedGgufTarget[] {
+  const targets: CollectedGgufTarget[] = []
+  const shardGroups = new Map<string, {
+    parsed: ParsedGgufShardName
+    entries: Array<{ file: CollectedGgufFile; shardIndex: number }>
+    targetIndex: number
+  }>()
+
+  const normalizeKeyPart = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value)
+
+  for (const file of files) {
+    const parsed = parseGgufShardFileName(file.fullPath)
+    if (!parsed) {
+      targets.push({
+        displayName: file.name,
+        labelPath: file.labelPath,
+        fullPath: file.fullPath,
+        shardPaths: [file.fullPath],
+        shardCount: 1,
+        expectedShardCount: 1,
+        missingShards: [],
+        totalSize: file.size,
+        isSharded: false,
+      })
+      continue
+    }
+
+    const dir = path.dirname(file.fullPath)
+    const groupKey = [
+      normalizeKeyPart(dir),
+      normalizeKeyPart(parsed.prefix),
+      String(parsed.shardCount),
+      String(parsed.padWidth),
+    ].join("\0")
+
+    let group = shardGroups.get(groupKey)
+    if (!group) {
+      const labelDir = path.dirname(file.labelPath)
+      const groupedLabelPath = labelDir === "." ? parsed.baseFileName : path.join(labelDir, parsed.baseFileName)
+      const placeholder: CollectedGgufTarget = {
+        displayName: parsed.baseFileName,
+        labelPath: groupedLabelPath,
+        fullPath: file.fullPath,
+        shardPaths: [],
+        shardCount: 0,
+        expectedShardCount: parsed.shardCount,
+        missingShards: [],
+        totalSize: 0,
+        isSharded: true,
+      }
+      const targetIndex = targets.push(placeholder) - 1
+      group = { parsed, entries: [], targetIndex }
+      shardGroups.set(groupKey, group)
+    }
+
+    group.entries.push({ file, shardIndex: parsed.shardIndex })
+  }
+
+  for (const group of shardGroups.values()) {
+    group.entries.sort((a, b) => a.shardIndex - b.shardIndex)
+    const presentByIndex = new Map<number, CollectedGgufFile>()
+    for (const entry of group.entries) {
+      if (!presentByIndex.has(entry.shardIndex)) {
+        presentByIndex.set(entry.shardIndex, entry.file)
+      }
+    }
+
+    const shardPaths: string[] = []
+    const missingShards: string[] = []
+    let totalSize = 0
+
+    for (let i = 1; i <= group.parsed.shardCount; i++) {
+      const found = presentByIndex.get(i)
+      if (found) {
+        shardPaths.push(found.fullPath)
+        totalSize += found.size
+      } else {
+        missingShards.push(
+          formatGgufShardFileName(
+            group.parsed.prefix,
+            i,
+            group.parsed.shardCount,
+            group.parsed.padWidth,
+            group.parsed.extension,
+          ),
+        )
+      }
+    }
+
+    const target = targets[group.targetIndex]!
+    target.fullPath = shardPaths[0] || target.fullPath
+    target.shardPaths = shardPaths
+    target.shardCount = shardPaths.length
+    target.missingShards = missingShards
+    target.totalSize = totalSize
+  }
+
+  return targets
+}
+
+export function collectGgufTargets(sourceModelsDir: string, outputModelsDir: string): CollectedGgufTarget[] {
+  return groupCollectedGgufFiles(collectGgufFiles(sourceModelsDir, outputModelsDir))
 }
 
 export function collectImatrixFiles(sourceModelsDir: string, outputModelsDir: string): CollectedGgufFile[] {

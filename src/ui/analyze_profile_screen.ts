@@ -8,7 +8,7 @@ import {
 } from "@opentui/core"
 import { popScreen, setCleanup } from "./navigator"
 import { loadConfig } from "../lib/config"
-import { formatFileSize, collectGgufFiles } from "../lib/file_utils"
+import { formatFileSize, collectGgufTargets, type CollectedGgufTarget } from "../lib/file_utils"
 import { createProcessPanel } from "./components/process_panel"
 import {
   analyzeGgufFile,
@@ -25,11 +25,33 @@ function formatTypeCounts(typeCounts: Record<string, number>): string {
     .join("  ")
 }
 
+function formatTargetOption(target: CollectedGgufTarget, compactLayout: boolean): SelectOption {
+  if (!target.isSharded) {
+    return {
+      name: target.displayName,
+      description: compactLayout ? formatFileSize(target.totalSize) : `${target.labelPath} (${formatFileSize(target.totalSize)})`,
+      value: target.fullPath,
+    }
+  }
+
+  const shardSummary = target.missingShards.length > 0
+    ? `${target.shardCount}/${target.expectedShardCount} shards, missing ${target.missingShards.length}`
+    : `${target.shardCount} shards`
+
+  return {
+    name: `${target.displayName} (${shardSummary})`,
+    description: compactLayout
+      ? `${shardSummary}, ${formatFileSize(target.totalSize)}`
+      : `${target.labelPath} (${shardSummary}, ${formatFileSize(target.totalSize)})`,
+    value: target.fullPath,
+  }
+}
+
 export function createAnalyzeProfileScreen(renderer: CliRenderer): BoxRenderable {
   const ctx = renderer
   const config = loadConfig()
   const compactLayout = renderer.height < 30
-  const files = collectGgufFiles(config.sourceModelsDir, config.outputModelsDir)
+  const targets = collectGgufTargets(config.sourceModelsDir, config.outputModelsDir)
   const fileListHeight = compactLayout ? 5 : 8
 
   let analyzing = false
@@ -53,7 +75,7 @@ export function createAnalyzeProfileScreen(renderer: CliRenderer): BoxRenderable
   })
   container.add(title)
 
-  if (files.length === 0) {
+  if (targets.length === 0) {
     const noFiles = new TextRenderable(ctx, {
       id: "no-analyze-gguf",
       content: "No GGUF files found in source_models/ or output_models/",
@@ -82,11 +104,7 @@ export function createAnalyzeProfileScreen(renderer: CliRenderer): BoxRenderable
   })
   container.add(fileLabel)
 
-  const fileOptions: SelectOption[] = files.map((file) => ({
-    name: file.name,
-    description: compactLayout ? formatFileSize(file.size) : `${file.labelPath} (${formatFileSize(file.size)})`,
-    value: file.fullPath,
-  }))
+  const fileOptions: SelectOption[] = targets.map((target) => formatTargetOption(target, compactLayout))
 
   const fileSelect = new SelectRenderable(ctx, {
     id: "analyze-file-select",
@@ -118,7 +136,9 @@ export function createAnalyzeProfileScreen(renderer: CliRenderer): BoxRenderable
   function renderPreview(result: ExtractedProfileResult, filePath: string) {
     panel.clear()
     panel.setStatus(savedPath ? "Saved" : "Preview ready")
-    panel.addLine(`Reference: ${path.basename(filePath)}`, "cyan")
+    const referenceName = result.profile.source?.fileName || path.basename(filePath)
+    const shardNote = result.shardCount > 1 ? ` (${result.shardCount} shards)` : ""
+    panel.addLine(`Reference: ${referenceName}${shardNote}`, "cyan")
     panel.addLine(`Profile: ${result.profile.name}`, "white")
     panel.addLine(`Base type: ${result.profile.baseQuantType}`, "white")
     panel.addLine(`Tensors: ${result.tensorCount}`, "white")
@@ -147,17 +167,23 @@ export function createAnalyzeProfileScreen(renderer: CliRenderer): BoxRenderable
     savedPath = null
     panel.clear()
     panel.setStatus("Analyzing")
-    panel.addLine(`Reading GGUF metadata from ${path.basename(selected)}...`, "cyan")
 
     try {
-      const result = await analyzeGgufFile(selected, config)
+      const result = await analyzeGgufFile(selected, config, {
+        onProgress: (message) => panel.addLine(message, "cyan"),
+      })
       latestResult = result
       renderPreview(result, selected)
     } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
       panel.clear()
       panel.setStatus("Analyze failed")
-      panel.addLine(err instanceof Error ? err.message : String(err), "red")
-      panel.addLine("Check Setup/Settings for llama.cpp source availability, then try again.", "yellow")
+      panel.addLine(message, "red")
+      if (message.startsWith("Incomplete sharded GGUF")) {
+        panel.addLine("Ensure all GGUF shards are in the same folder, then try again.", "yellow")
+      } else {
+        panel.addLine("Check Setup/Settings for llama.cpp source availability, then try again.", "yellow")
+      }
     } finally {
       analyzing = false
     }

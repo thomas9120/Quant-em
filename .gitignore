@@ -54,3 +54,4 @@ CC.json
 progress_log.md
 quantization_improvements.md
 docs/code-review.md
+/quant_profiles

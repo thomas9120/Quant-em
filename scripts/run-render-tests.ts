@@ -27,6 +27,10 @@ const renderTests = [
     file: "tests/quantize_screen.test.ts",
     pattern: "shows safetensors model directories",
   },
+  {
+    file: "tests/quantize_screen.test.ts",
+    pattern: "groups sharded GGUF files into one selectable model entry",
+  },
 ]
 
 for (const test of renderTests) {

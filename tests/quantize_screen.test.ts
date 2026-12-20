@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { createTestRenderer } from "@opentui/core/testing"
 import { createConvertScreen } from "../src/ui/convert_screen"
+import { createAnalyzeProfileScreen } from "../src/ui/analyze_profile_screen"
 import { createQuantizeScreen, getFailureHints, parsePruneLayers } from "../src/ui/quantize_screen"
 import {
   buildQuantizeArgs,
@@ -17,9 +18,12 @@ import {
 } from "../src/lib/quantization_profiles"
 import { scanForGgufFiles } from "../src/lib/file_utils"
 import {
+  analyzeGgufFile,
   extractProfileFromDump,
+  extractProfileFromDumps,
   parseGgufDumpJson,
 } from "../src/lib/gguf_profile_extractor"
+import { DEFAULT_CONFIG } from "../src/types"
 import * as fs from "fs"
 import * as os from "os"
 import * as path from "path"
@@ -387,6 +391,98 @@ describe("quantize screen helpers", () => {
     expect(parseQuantizationProfileJson(JSON.stringify(result.profile)).valid).toBe(true)
   })
 
+  test("extracts a single unified profile from multi-shard gguf dumps", () => {
+    const shard2 = parseGgufDumpJson(JSON.stringify({
+      filename: "NemoChonk-UD-Q4_K_XL-00002-of-00002.gguf",
+      metadata: {
+        "split.no": { value: 1 },
+        "split.count": { value: 2 },
+        "split.tensors.count": { value: 6 },
+      },
+      tensors: {
+        "blk.1.attn_q.weight": { type: "Q8_0" },
+        "blk.1.ffn_down_exps.weight": { type: "MXFP4" },
+      },
+    }))
+    const shard1 = parseGgufDumpJson(JSON.stringify({
+      filename: "NemoChonk-UD-Q4_K_XL-00001-of-00002.gguf",
+      metadata: {
+        "general.file_type": { value: 38 },
+        "split.no": { value: 0 },
+        "split.count": { value: 2 },
+        "split.tensors.count": { value: 6 },
+      },
+      tensors: {
+        "token_embd.weight": { type: "Q8_0" },
+        "output.weight": { type: "Q8_0" },
+        "blk.0.attn_q.weight": { type: "Q8_0" },
+        "blk.0.ffn_down_exps.weight": { type: "MXFP4" },
+      },
+    }))
+
+    // Pass out-of-order to verify shard ordering by split.no and metadata merging from shard 0
+    const result = extractProfileFromDumps([shard2, shard1], "NemoChonk-UD-Q4_K_XL.gguf")
+
+    expect(result.shardCount).toBe(2)
+    expect(result.shardFiles).toEqual([
+      "NemoChonk-UD-Q4_K_XL-00001-of-00002.gguf",
+      "NemoChonk-UD-Q4_K_XL-00002-of-00002.gguf",
+    ])
+    expect(result.tensorCount).toBe(6)
+    expect(result.typeCounts).toEqual({ Q8_0: 4, MXFP4: 2 })
+    expect(result.profile).toMatchObject({
+      name: "NemoChonk-UD-Q4_K_XL extracted",
+      baseQuantType: "MXFP4_MOE",
+      tokenEmbeddingType: "Q8_0",
+      outputTensorType: "Q8_0",
+      source: {
+        kind: "reference-gguf",
+        fileName: "NemoChonk-UD-Q4_K_XL.gguf",
+      },
+    })
+    expect(result.profile.description).toContain("2 shards")
+    expect(result.profile.rules).toEqual([
+      { pattern: "^blk\\.(0|1)\\.attn_q\\.weight$", type: "Q8_0" },
+      { pattern: "^blk\\.(0|1)\\.ffn_down_exps\\.weight$", type: "MXFP4" },
+    ])
+    expect(result.warnings.length).toBe(1) // only the standard imatrix note, no mismatch warnings
+    expect(parseQuantizationProfileJson(JSON.stringify(result.profile)).valid).toBe(true)
+  })
+
+  test("warns when split metadata indicates missing shards or tensor count mismatch", () => {
+    const partialShard = parseGgufDumpJson(JSON.stringify({
+      filename: "renamed-single-shard.gguf",
+      metadata: {
+        "general.file_type": { value: 15 },
+        "split.no": { value: 0 },
+        "split.count": { value: 2 },
+        "split.tensors.count": { value: 10 },
+      },
+      tensors: {
+        "blk.0.attn_q.weight": { type: "Q8_0" },
+      },
+    }))
+
+    const result = extractProfileFromDump(partialShard, "renamed-single-shard.gguf")
+    expect(result.warnings.some((w) => w.includes("shard 1 of 2"))).toBe(true)
+    expect(result.warnings.some((w) => w.includes("declares 10 total tensor(s), but 1 were found"))).toBe(true)
+  })
+
+  test("rejects incomplete sharded GGUF sets in analyzeGgufFile", async () => {
+    const fakeSourceDir = path.join(tempDir, "llama_src")
+    const scriptDir = path.join(fakeSourceDir, "gguf-py", "gguf", "scripts")
+    fs.mkdirSync(scriptDir, { recursive: true })
+    fs.writeFileSync(path.join(scriptDir, "gguf_dump.py"), "# dummy\n")
+
+    const shard1Path = path.join(tempDir, "source_models", "broken-00001-of-00002.gguf")
+    writeFakeGguf(shard1Path, 4)
+
+    await expect(analyzeGgufFile(shard1Path, {
+      ...DEFAULT_CONFIG,
+      llamaCppSourcePath: fakeSourceDir,
+    })).rejects.toThrow("Incomplete sharded GGUF (1/2 shards found). Missing: broken-00002-of-00002.gguf")
+  })
+
   test("rejects invalid quantization profiles", () => {
     expect(parseQuantizationProfileJson("{").valid).toBe(false)
     expect(parseQuantizationProfileJson(JSON.stringify({
@@ -569,6 +665,24 @@ renderDescribe("convert screen render", () => {
     expect(frame).toContain("Output precision:")
     expect(frame).toContain("General-purpose intermediate")
     expect(frame).toContain("source safetensors are BF16")
+
+    renderer.destroy()
+  })
+})
+
+renderDescribe("analyze profile screen render", () => {
+  test("groups sharded GGUF files into one selectable model entry", async () => {
+    writeFakeGguf(path.join(tempDir, "source_models", "sharded-00001-of-00002.gguf"), 40)
+    writeFakeGguf(path.join(tempDir, "source_models", "sharded-00002-of-00002.gguf"), 40)
+
+    const { renderer, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 34 })
+    renderer.root.add(createAnalyzeProfileScreen(renderer))
+    await renderOnce()
+
+    const frame = captureCharFrame()
+    expect(frame).toContain("sharded.gguf (2 shards)")
+    expect(frame).not.toContain("sharded-00001-of-00002.gguf")
+    expect(frame).not.toContain("sharded-00002-of-00002.gguf")
 
     renderer.destroy()
   })
